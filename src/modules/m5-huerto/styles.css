@@ -1,0 +1,36 @@
+/* Estilos propios de M5 · Compostaje y huerto (prefijo .hu-) */
+.hu-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.hu-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.hu-metric--warn {
+  color: #b45309;
+  font-weight: 700;
+}
+
+.hu-alert-box {
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  border-radius: var(--radius-sm, 8px);
+  padding: 10px 12px;
+  font-size: 0.875rem;
+  margin-top: 8px;
+}
+
+.hu-photo-preview {
+  max-width: 100%;
+  max-height: 70vh;
+  border-radius: var(--radius-sm, 8px);
+  display: block;
+  margin: 0 auto;
+}
