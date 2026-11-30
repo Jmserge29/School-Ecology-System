@@ -5,6 +5,7 @@
 -- Requiere: 00, 01 y 02.
 -- =========================================================
 
+
 -- ---------- Lotes de almacenamiento (RF-20) ----------
 create table if not exists public.lotes_almacenamiento (
   id              uuid primary key default gen_random_uuid(),
