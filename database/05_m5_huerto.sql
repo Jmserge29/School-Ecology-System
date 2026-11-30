@@ -1,18 +1,214 @@
 -- =========================================================
 -- 05 · M5 COMPOSTAJE Y HUERTO  (RF-23 … RF-30)
--- Responsable: POR ASIGNAR
--- Estado: PLANTILLA — completar por el responsable del módulo.
+-- Camas del huerto, cultivos, lotes de compost, bitácora diaria
+-- (lista para lecturas manuales o de sensores) y aplicaciones.
+-- Requiere: 00, 01 y 02.
 -- =========================================================
--- Tablas sugeridas:
---   camas_huerto        id, nombre, ubicacion, area_m2, activo
---   cultivos            id, cama_id, tipo ('fruto','verdura','planta'), especie, fecha_siembra,
---                       cosecha_estimada, cosecha_real, cantidad_cosechada, estado
---   lotes_compost       id, nombre, fecha_inicio, kg_organico_ingresado, estado ('activo','maduro','aplicado')
---   bitacora_compost    id, lote_id, fecha, temperatura_c, humedad_pct, ph, olor, color,
---                       plagas boolean, volteo boolean, calidad ('buena','regular','mala'),
---                       foto_ruta, origen ('manual','sensor') default 'manual', registrado_por
---   aplicaciones_compost id, lote_id, cama_id, fecha, kg
---
--- RF-29 (alertas): los rangos ya existen en la tabla public.configuracion, clave 'rangos_compost'
---   {"temperatura":{"min":40,"max":65},"humedad":{"min":40,"max":60},"ph":{"min":6.5,"max":8.5}}
---   Se editan desde M2 → Parámetros. En JS: getConfiguracion('rangos_compost') de catalogos.api.js
+
+-- ---------- Camas o parcelas del huerto (RF-23) ----------
+create table if not exists public.camas_huerto (
+  id             uuid primary key default gen_random_uuid(),
+  nombre         text not null unique check (length(trim(nombre)) >= 2),
+  ubicacion      text,
+  area_m2        numeric(8, 2) check (area_m2 is null or area_m2 > 0),
+  observaciones  text,
+  activo         boolean not null default true,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+
+drop trigger if exists trg_camas_huerto_updated on public.camas_huerto;
+create trigger trg_camas_huerto_updated
+  before update on public.camas_huerto
+  for each row execute function public.set_updated_at();
+
+-- ---------- Cultivos (RF-24, RF-25) ----------
+create table if not exists public.cultivos (
+  id                  uuid primary key default gen_random_uuid(),
+  cama_id             uuid not null references public.camas_huerto (id),
+  tipo                text not null check (tipo in ('fruto', 'verdura', 'planta')),
+  especie             text not null check (length(trim(especie)) >= 2),
+  fecha_siembra       date not null default current_date,
+  cosecha_estimada    date,
+  cosecha_real        date,
+  cantidad_cosechada  numeric(10, 2) check (cantidad_cosechada is null or cantidad_cosechada >= 0),
+  estado              text not null default 'sembrado'
+                      check (estado in ('sembrado', 'en_crecimiento', 'cosechado', 'perdido')),
+  observaciones       text,
+  registrado_por      uuid default auth.uid() references public.perfiles (id),
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now(),
+  constraint cultivos_fechas check (cosecha_estimada is null or cosecha_estimada >= fecha_siembra),
+  constraint cultivos_cosecha_real check (cosecha_real is null or cosecha_real >= fecha_siembra)
+);
+
+create index if not exists idx_cultivos_cama on public.cultivos (cama_id);
+create index if not exists idx_cultivos_estado on public.cultivos (estado);
+
+drop trigger if exists trg_cultivos_updated on public.cultivos;
+create trigger trg_cultivos_updated
+  before update on public.cultivos
+  for each row execute function public.set_updated_at();
+
+-- ---------- Lotes de compost (RF-26) ----------
+create table if not exists public.lotes_compost (
+  id                     uuid primary key default gen_random_uuid(),
+  codigo                 bigint generated always as identity unique,
+  nombre                 text not null check (length(trim(nombre)) >= 3),
+  fecha_inicio           date not null default current_date check (fecha_inicio <= current_date),
+  kg_organico_ingresado  numeric(10, 2) not null check (kg_organico_ingresado > 0),
+  estado                 text not null default 'activo'
+                         check (estado in ('activo', 'maduro', 'aplicado')),
+  observaciones          text,
+  creado_por             uuid default auth.uid() references public.perfiles (id),
+  created_at             timestamptz not null default now(),
+  updated_at             timestamptz not null default now()
+);
+
+create index if not exists idx_lotes_compost_estado on public.lotes_compost (estado);
+
+drop trigger if exists trg_lotes_compost_updated on public.lotes_compost;
+create trigger trg_lotes_compost_updated
+  before update on public.lotes_compost
+  for each row execute function public.set_updated_at();
+
+-- ---------- Bitácora diaria de compost (RF-27, RF-28) ----------
+create table if not exists public.bitacora_compost (
+  id              uuid primary key default gen_random_uuid(),
+  lote_id         uuid not null references public.lotes_compost (id) on delete cascade,
+  fecha           date not null default current_date check (fecha <= current_date),
+  temperatura_c   numeric(5, 2),
+  humedad_pct     numeric(5, 2) check (humedad_pct is null or (humedad_pct >= 0 and humedad_pct <= 100)),
+  ph              numeric(4, 2) check (ph is null or (ph >= 0 and ph <= 14)),
+  olor            text,
+  color           text,
+  plagas          boolean not null default false,
+  volteo          boolean not null default false,
+  calidad         text not null default 'buena' check (calidad in ('buena', 'regular', 'mala')),
+  foto_ruta       text,
+  origen          text not null default 'manual' check (origen in ('manual', 'sensor')),
+  observaciones   text,
+  registrado_por  uuid default auth.uid() references public.perfiles (id),
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists idx_bitacora_lote_fecha on public.bitacora_compost (lote_id, fecha desc);
+
+-- ---------- Aplicaciones de compost al huerto (RF-30) ----------
+create table if not exists public.aplicaciones_compost (
+  id              uuid primary key default gen_random_uuid(),
+  lote_id         uuid not null references public.lotes_compost (id),
+  cama_id         uuid not null references public.camas_huerto (id),
+  fecha           date not null default current_date check (fecha <= current_date),
+  kg              numeric(10, 2) not null check (kg > 0),
+  observaciones   text,
+  registrado_por  uuid default auth.uid() references public.perfiles (id),
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists idx_aplicaciones_lote on public.aplicaciones_compost (lote_id);
+create index if not exists idx_aplicaciones_cama on public.aplicaciones_compost (cama_id);
+
+create or replace function public.aplicaciones_compost_reglas()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_estado text;
+begin
+  select estado into v_estado from public.lotes_compost where id = new.lote_id;
+  if v_estado is null then
+    raise exception 'El lote de compost seleccionado no existe.';
+  end if;
+  if v_estado = 'activo' then
+    raise exception 'El lote aún está en proceso activo; márcalo como maduro antes de aplicarlo al huerto.';
+  end if;
+  new.registrado_por := auth.uid();
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_aplicaciones_compost_reglas on public.aplicaciones_compost;
+create trigger trg_aplicaciones_compost_reglas
+  before insert on public.aplicaciones_compost
+  for each row execute function public.aplicaciones_compost_reglas();
+
+-- ---------- RLS ----------
+alter table public.camas_huerto enable row level security;
+alter table public.cultivos enable row level security;
+alter table public.lotes_compost enable row level security;
+alter table public.bitacora_compost enable row level security;
+alter table public.aplicaciones_compost enable row level security;
+
+-- Camas
+drop policy if exists camas_huerto_select on public.camas_huerto;
+create policy camas_huerto_select on public.camas_huerto for select to authenticated
+  using (public.tiene_rol('admin', 'docente', 'estudiante', 'consulta'));
+drop policy if exists camas_huerto_insert on public.camas_huerto;
+create policy camas_huerto_insert on public.camas_huerto for insert to authenticated
+  with check (public.tiene_rol('admin', 'docente'));
+drop policy if exists camas_huerto_update on public.camas_huerto;
+create policy camas_huerto_update on public.camas_huerto for update to authenticated
+  using (public.tiene_rol('admin', 'docente')) with check (public.tiene_rol('admin', 'docente'));
+
+-- Cultivos
+drop policy if exists cultivos_select on public.cultivos;
+create policy cultivos_select on public.cultivos for select to authenticated
+  using (public.tiene_rol('admin', 'docente', 'estudiante', 'consulta'));
+drop policy if exists cultivos_insert on public.cultivos;
+create policy cultivos_insert on public.cultivos for insert to authenticated
+  with check (public.tiene_rol('admin', 'docente'));
+drop policy if exists cultivos_update on public.cultivos;
+create policy cultivos_update on public.cultivos for update to authenticated
+  using (public.tiene_rol('admin', 'docente')) with check (public.tiene_rol('admin', 'docente'));
+
+-- Lotes de compost
+drop policy if exists lotes_compost_select on public.lotes_compost;
+create policy lotes_compost_select on public.lotes_compost for select to authenticated
+  using (public.tiene_rol('admin', 'docente', 'estudiante', 'consulta'));
+drop policy if exists lotes_compost_insert on public.lotes_compost;
+create policy lotes_compost_insert on public.lotes_compost for insert to authenticated
+  with check (public.tiene_rol('admin', 'docente'));
+drop policy if exists lotes_compost_update on public.lotes_compost;
+create policy lotes_compost_update on public.lotes_compost for update to authenticated
+  using (public.tiene_rol('admin', 'docente')) with check (public.tiene_rol('admin', 'docente'));
+
+-- Bitácora diaria (estudiantes también pueden registrar)
+drop policy if exists bitacora_compost_select on public.bitacora_compost;
+create policy bitacora_compost_select on public.bitacora_compost for select to authenticated
+  using (public.tiene_rol('admin', 'docente', 'estudiante', 'consulta'));
+drop policy if exists bitacora_compost_insert on public.bitacora_compost;
+create policy bitacora_compost_insert on public.bitacora_compost for insert to authenticated
+  with check (public.tiene_rol('admin', 'docente', 'estudiante'));
+drop policy if exists bitacora_compost_update on public.bitacora_compost;
+create policy bitacora_compost_update on public.bitacora_compost for update to authenticated
+  using (public.tiene_rol('admin', 'docente')) with check (public.tiene_rol('admin', 'docente'));
+drop policy if exists bitacora_compost_delete on public.bitacora_compost;
+create policy bitacora_compost_delete on public.bitacora_compost for delete to authenticated
+  using (public.tiene_rol('admin', 'docente'));
+
+-- Aplicaciones de compost
+drop policy if exists aplicaciones_compost_select on public.aplicaciones_compost;
+create policy aplicaciones_compost_select on public.aplicaciones_compost for select to authenticated
+  using (public.tiene_rol('admin', 'docente', 'estudiante', 'consulta'));
+drop policy if exists aplicaciones_compost_insert on public.aplicaciones_compost;
+create policy aplicaciones_compost_insert on public.aplicaciones_compost for insert to authenticated
+  with check (public.tiene_rol('admin', 'docente'));
+
+-- ---------- Storage: bucket privado para fotos de bitácora (RF-27) ----------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('compost-fotos', 'compost-fotos', false, 5242880, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do nothing;
+
+drop policy if exists compost_fotos_select on storage.objects;
+create policy compost_fotos_select on storage.objects for select to authenticated
+  using (bucket_id = 'compost-fotos' and public.tiene_rol('admin', 'docente', 'estudiante', 'consulta'));
+
+drop policy if exists compost_fotos_insert on storage.objects;
+create policy compost_fotos_insert on storage.objects for insert to authenticated
+  with check (bucket_id = 'compost-fotos' and public.tiene_rol('admin', 'docente', 'estudiante'));
+
+drop policy if exists compost_fotos_delete on storage.objects;
+create policy compost_fotos_delete on storage.objects for delete to authenticated
+  using (bucket_id = 'compost-fotos' and public.tiene_rol('admin', 'docente'));

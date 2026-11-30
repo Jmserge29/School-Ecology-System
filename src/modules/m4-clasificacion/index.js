@@ -1,26 +1,79 @@
 // =========================================================
 // M4 · CLASIFICACIÓN Y APROVECHAMIENTO — punto de entrada
-// Responsable: POR ASIGNAR
-// Estado: PLANTILLA. Reemplaza renderModulePlaceholder() por tu vista.
-// Guía: lee README.md de esta carpeta y src/modules/_plantilla.
+// Rutas: #/clasificacion/inventario (default)
+//        #/clasificacion/movimientos
+//        #/clasificacion/lotes
 // =========================================================
-import { renderModulePlaceholder } from '../../shared/components/placeholder.js';
+import { loadStyles } from '../../shared/utils/dom.js';
+import { icon } from '../../shared/icons.js';
+import { pageHeader, renderTabs, errorState } from '../../shared/components/ui.js';
+import { getCategorias, getDestinos } from '../m2-catalogos/catalogos.api.js';
+import { listarLotes } from './clasificacion.service.js';
+import { mountInventario } from './inventario.view.js';
+import { mountMovimientos, openMovimientoForm } from './movimientos.view.js';
+import { mountLotes } from './lotes.view.js';
+
+loadStyles(new URL('./styles.css', import.meta.url));
+
+const TABS = [
+  { id: 'inventario', label: 'Inventario', icon: 'scale' },
+  { id: 'movimientos', label: 'Movimientos', icon: 'recycle' },
+  { id: 'lotes', label: 'Lotes de almacenamiento', icon: 'package' },
+];
 
 export default {
   async mount(container, ctx) {
-    renderModulePlaceholder(container, {
-      code: 'M4',
-      title: 'Clasificación y aprovechamiento',
-      description: 'Asignar destino a lo recolectado: reciclaje, compostaje u otros, y controlar el inventario en bodega.',
-      owner: 'Por asignar',
-      folder: 'src/modules/m4-clasificacion',
-      tablas: ['lotes_almacenamiento', 'movimientos_aprovechamiento', 'v_inventario_categoria (vista)'],
-      requisitos: [
-        { id: 'RF-19', texto: 'Asignar a lo recolectado un destino de aprovechamiento con cantidad y fecha.' },
-        { id: 'RF-20', texto: 'Agrupar material por categoría en lotes de almacenamiento.' },
-        { id: 'RF-21', texto: 'Calcular el inventario disponible por categoría (recolectado − vendido − compostado).' },
-        { id: 'RF-22', texto: 'Consultar el historial de movimientos de aprovechamiento.' },
-      ],
+    const tab = TABS.some((t) => t.id === ctx.route.sub) ? ctx.route.sub : 'inventario';
+    const canGestionar = ctx.can('clasificacion.gestionar');
+
+    container.innerHTML = `
+      ${pageHeader({
+      code: 'M4 · Clasificación y aprovechamiento',
+      title: 'Clasificación y bodega',
+      subtitle: 'Control de inventario por categoría, lotes de almacenamiento y asignación de destinos.',
+      actions: canGestionar
+        ? `<button class="btn btn--primary" data-action="nuevo-movimiento">${icon('plus', 16)}Registrar movimiento</button>`
+        : '',
+    })}
+      <div style="margin-bottom:16px">${renderTabs(TABS, tab, 'clasificacion')}</div>
+      <div data-slot="vista"></div>`;
+
+    const slot = container.querySelector('[data-slot="vista"]');
+
+    let categorias;
+    let destinos;
+    let lotes;
+    try {
+      [categorias, destinos, lotes] = await Promise.all([
+        getCategorias({ soloActivos: false }),
+        getDestinos({ soloActivos: false }),
+        listarLotes(),
+      ]);
+    } catch (err) {
+      slot.innerHTML = errorState(err);
+      return;
+    }
+
+    let vista;
+    const abrirMovimiento = (defaultCategoriaId = '') => {
+      openMovimientoForm({
+        categorias,
+        destinos,
+        defaultCategoriaId,
+        onSaved: () => vista?.recargar?.(),
+      });
+    };
+
+    if (tab === 'movimientos') {
+      vista = await mountMovimientos(slot, { ctx, categorias, destinos, lotes });
+    } else if (tab === 'lotes') {
+      vista = await mountLotes(slot, { ctx, categorias });
+    } else {
+      vista = await mountInventario(slot, { ctx, onNuevoMovimiento: abrirMovimiento });
+    }
+
+    container.querySelector('[data-action="nuevo-movimiento"]')?.addEventListener('click', () => {
+      abrirMovimiento();
     });
   },
 };
