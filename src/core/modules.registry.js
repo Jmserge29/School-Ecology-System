@@ -23,7 +23,7 @@ export const MODULES = [
   },
   {
     id: 'recoleccion', code: 'M3', label: 'Recolección', icon: 'package',
-    permiso: 'recoleccion.ver', owner: 'Por asignar',
+    permiso: 'recoleccion.ver', owner: 'Equipo M3',
     load: () => import('../modules/m3-recoleccion/index.js'),
   },
   {
