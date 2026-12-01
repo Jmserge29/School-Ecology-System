@@ -2,7 +2,7 @@
 -- 05 · M5 COMPOSTAJE Y HUERTO  (RF-23 … RF-30)
 -- Camas del huerto, cultivos, lotes de compost, bitácora diaria
 -- (lista para lecturas manuales o de sensores) y aplicaciones.
--- Requiere: 00, 01 y 02.
+-- Requiere: 00, 01, 02 y 04 (cada lote de compost descuenta del inventario de M4).
 -- =========================================================
 
 -- ---------- Camas o parcelas del huerto (RF-23) ----------
@@ -72,6 +72,81 @@ create trigger trg_lotes_compost_updated
   before update on public.lotes_compost
   for each row execute function public.set_updated_at();
 
+-- ---------- Enlace con M4 (RF-26) ----------
+-- Cada lote de compost genera su movimiento de compostaje en M4, que descuenta
+-- el orgánico del inventario. Es la única forma de enviar material a compostaje.
+alter table public.lotes_compost
+  add column if not exists categoria_id uuid references public.categorias_residuo (id);
+alter table public.movimientos_aprovechamiento
+  add column if not exists lote_compost_id uuid unique references public.lotes_compost (id) on delete cascade;
+
+create or replace function public.lotes_compost_reglas()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_organico boolean;
+begin
+  if new.categoria_id is null then
+    -- Si solo hay una categoría orgánica activa, se usa por defecto
+    select (array_agg(id))[1] into new.categoria_id
+      from public.categorias_residuo where es_organico and activo
+    having count(*) = 1;
+    if new.categoria_id is null then
+      raise exception 'Selecciona la categoría de residuo orgánico del lote.';
+    end if;
+  end if;
+  select es_organico into v_organico from public.categorias_residuo where id = new.categoria_id;
+  if not coalesce(v_organico, false) then
+    raise exception 'La categoría del lote de compost debe ser orgánica.';
+  end if;
+  if tg_op = 'UPDATE' and old.estado <> 'activo'
+     and (new.kg_organico_ingresado, new.categoria_id) is distinct from (old.kg_organico_ingresado, old.categoria_id) then
+    raise exception 'Solo se pueden cambiar los kg o la categoría de un lote activo.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_lotes_compost_reglas on public.lotes_compost;
+create trigger trg_lotes_compost_reglas
+  before insert or update on public.lotes_compost
+  for each row execute function public.lotes_compost_reglas();
+
+create or replace function public.lotes_compost_sync_m4()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_destino uuid;
+begin
+  if tg_op = 'INSERT' then
+    select id into v_destino from public.destinos_aprovechamiento
+     where tipo = 'compostaje' and activo order by created_at limit 1;
+    if v_destino is null then
+      raise exception 'No hay un destino de tipo compostaje activo; créalo en Catálogos.';
+    end if;
+    insert into public.movimientos_aprovechamiento (fecha, categoria_id, destino_id, kg, origen, lote_compost_id)
+    values (new.fecha_inicio, new.categoria_id, v_destino, new.kg_organico_ingresado,
+            'Lote de compost ' || lpad(new.codigo::text, 5, '0') || ' · ' || new.nombre, new.id);
+  elsif (new.fecha_inicio, new.categoria_id, new.kg_organico_ingresado, new.nombre)
+        is distinct from (old.fecha_inicio, old.categoria_id, old.kg_organico_ingresado, old.nombre) then
+    update public.movimientos_aprovechamiento
+       set fecha = new.fecha_inicio, categoria_id = new.categoria_id, kg = new.kg_organico_ingresado,
+           origen = 'Lote de compost ' || lpad(new.codigo::text, 5, '0') || ' · ' || new.nombre
+     where lote_compost_id = new.id;
+  end if;
+  return null;
+end;
+$$;
+
+drop trigger if exists trg_lotes_compost_sync_m4 on public.lotes_compost;
+create trigger trg_lotes_compost_sync_m4
+  after insert or update on public.lotes_compost
+  for each row execute function public.lotes_compost_sync_m4();
+
 -- ---------- Bitácora diaria de compost (RF-27, RF-28) ----------
 create table if not exists public.bitacora_compost (
   id              uuid primary key default gen_random_uuid(),
@@ -116,13 +191,19 @@ set search_path = public
 as $$
 declare
   v_estado text;
+  v_kg_lote numeric;
+  v_aplicado numeric;
 begin
-  select estado into v_estado from public.lotes_compost where id = new.lote_id;
+  select estado, kg_organico_ingresado into v_estado, v_kg_lote from public.lotes_compost where id = new.lote_id;
   if v_estado is null then
     raise exception 'El lote de compost seleccionado no existe.';
   end if;
   if v_estado = 'activo' then
     raise exception 'El lote aún está en proceso activo; márcalo como maduro antes de aplicarlo al huerto.';
+  end if;
+  select coalesce(sum(kg), 0) into v_aplicado from public.aplicaciones_compost where lote_id = new.lote_id;
+  if v_aplicado + new.kg > v_kg_lote then
+    raise exception 'No puedes aplicar más compost del que tiene el lote: quedan % kg.', greatest(v_kg_lote - v_aplicado, 0);
   end if;
   new.registrado_por := auth.uid();
   return new;
@@ -157,11 +238,12 @@ drop policy if exists cultivos_select on public.cultivos;
 create policy cultivos_select on public.cultivos for select to authenticated
   using (public.tiene_rol('admin', 'docente', 'estudiante', 'consulta'));
 drop policy if exists cultivos_insert on public.cultivos;
+-- RF-24 y RF-25: docentes y estudiantes registran y actualizan cultivos
 create policy cultivos_insert on public.cultivos for insert to authenticated
-  with check (public.tiene_rol('admin', 'docente'));
+  with check (public.tiene_rol('admin', 'docente', 'estudiante'));
 drop policy if exists cultivos_update on public.cultivos;
 create policy cultivos_update on public.cultivos for update to authenticated
-  using (public.tiene_rol('admin', 'docente')) with check (public.tiene_rol('admin', 'docente'));
+  using (public.tiene_rol('admin', 'docente', 'estudiante')) with check (public.tiene_rol('admin', 'docente', 'estudiante'));
 
 -- Lotes de compost
 drop policy if exists lotes_compost_select on public.lotes_compost;

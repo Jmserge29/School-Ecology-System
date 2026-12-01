@@ -158,6 +158,7 @@ function openCultivoForm({ row = null, camas = [], onSaved }) {
 
 export async function mountHuerto(container, { ctx }) {
   const canGestionar = ctx.can('huerto.gestionar');
+  const canRegistrar = ctx.can('huerto.registrar');   // RF-24/25: docentes y estudiantes registran cultivos
   const filtros = { camaId: '', estado: '' };
   let camas = [];
   let cultivos = [];
@@ -170,7 +171,7 @@ export async function mountHuerto(container, { ctx }) {
             <h2 class="card__title">Cultivos del huerto</h2>
             <p class="card__subtitle">Seguimiento de siembras, estados y cosecha real (RF-24, RF-25).</p>
           </div>
-          ${canGestionar ? `<button class="btn btn--primary" data-action="nuevo-cultivo">${icon('plus', 16)}Registrar cultivo</button>` : ''}
+          ${canRegistrar ? `<button class="btn btn--primary" data-action="nuevo-cultivo">${icon('plus', 16)}Registrar cultivo</button>` : ''}
         </div>
         <div class="toolbar" style="padding:0 20px 16px">
           <div class="field">
@@ -230,7 +231,7 @@ export async function mountHuerto(container, { ctx }) {
           },
         },
       ];
-      if (canGestionar) {
+      if (canRegistrar) {
         cols.push({
           label: '',
           className: 'col-actions',
@@ -240,7 +241,7 @@ export async function mountHuerto(container, { ctx }) {
       cultivosSlot.innerHTML = renderTable({
         columns: cols,
         rows: cultivos,
-        empty: { icon: 'sprout', title: 'Sin cultivos registrados', text: canGestionar ? 'Registra el primer cultivo del huerto.' : '' },
+        empty: { icon: 'sprout', title: 'Sin cultivos registrados', text: canRegistrar ? 'Registra el primer cultivo del huerto.' : '' },
       });
     } catch (err) {
       cultivosSlot.innerHTML = errorState(err);

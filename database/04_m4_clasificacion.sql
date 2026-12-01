@@ -55,50 +55,6 @@ create trigger trg_movimientos_aprovechamiento_updated
   before update on public.movimientos_aprovechamiento
   for each row execute function public.set_updated_at();
 
--- Reglas de negocio para movimientos
-create or replace function public.movimientos_aprovechamiento_reglas()
-returns trigger
-language plpgsql
-set search_path = public
-as $$
-declare
-  v_lote_cat uuid;
-  v_lote_estado text;
-begin
-  if new.fecha > current_date then
-    raise exception 'La fecha del movimiento no puede ser futura.';
-  end if;
-
-  if new.lote_id is not null then
-    select categoria_id, estado
-      into v_lote_cat, v_lote_estado
-      from public.lotes_almacenamiento
-     where id = new.lote_id;
-
-    if v_lote_cat is null then
-      raise exception 'El lote de almacenamiento seleccionado no existe.';
-    end if;
-    if v_lote_cat <> new.categoria_id then
-      raise exception 'La categoría del movimiento no coincide con la del lote seleccionado.';
-    end if;
-    if tg_op = 'INSERT' and v_lote_estado <> 'abierto' then
-      raise exception 'Solo se pueden agregar movimientos a lotes en estado abierto.';
-    end if;
-  end if;
-
-  if tg_op = 'INSERT' then
-    new.registrado_por := auth.uid();
-  end if;
-
-  return new;
-end;
-$$;
-
-drop trigger if exists trg_movimientos_aprovechamiento_reglas on public.movimientos_aprovechamiento;
-create trigger trg_movimientos_aprovechamiento_reglas
-  before insert or update on public.movimientos_aprovechamiento
-  for each row execute function public.movimientos_aprovechamiento_reglas();
-
 -- ---------- Funciones auxiliares para inventario (compatibles con M3/M6) ----------
 -- Permiten ejecutar este script aunque M3 o M6 aún no estén creados en la BD.
 create or replace function public.m4_kg_recolectado_categoria(p_categoria_id uuid)
@@ -133,6 +89,96 @@ begin
 end;
 $$;
 
+create or replace function public.m4_kg_compostado_categoria(p_categoria_id uuid)
+returns numeric
+language sql stable
+set search_path = public
+as $$
+  select coalesce(sum(m.kg), 0)
+  from public.movimientos_aprovechamiento m
+  join public.destinos_aprovechamiento d on d.id = m.destino_id
+  where d.tipo = 'compostaje' and m.categoria_id = p_categoria_id;
+$$;
+
+-- Reglas de negocio para movimientos
+-- · Los envíos a compostaje se registran al crear un lote de compost en M5 (RF-26),
+--   así M4, M5 y M7 usan una sola cifra de kg compostados.
+-- · No se envía a compostaje más de lo disponible en inventario (RF-21).
+create or replace function public.movimientos_aprovechamiento_reglas()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_lote_cat uuid;
+  v_lote_estado text;
+  v_tipo_nuevo text;
+  v_tipo_viejo text;
+  v_disponible numeric;
+begin
+  if tg_op in ('UPDATE', 'DELETE') then
+    select tipo into v_tipo_viejo from public.destinos_aprovechamiento where id = old.destino_id;
+  end if;
+
+  -- pg_trigger_depth() = 1 → el usuario modifica directamente; > 1 → lo hace el lote de compost de M5
+  if tg_op = 'DELETE' then
+    if v_tipo_viejo = 'compostaje' and pg_trigger_depth() <= 1 then
+      raise exception 'Este movimiento pertenece a un lote de compost; gestiónalo desde Compostaje y huerto (M5).';
+    end if;
+    return old;
+  end if;
+
+  select tipo into v_tipo_nuevo from public.destinos_aprovechamiento where id = new.destino_id;
+  if (v_tipo_nuevo = 'compostaje' or v_tipo_viejo = 'compostaje') and pg_trigger_depth() <= 1 then
+    raise exception 'Los envíos a compostaje se registran creando un lote de compost en Compostaje y huerto (M5).';
+  end if;
+
+  if new.fecha > current_date then
+    raise exception 'La fecha del movimiento no puede ser futura.';
+  end if;
+
+  if new.lote_id is not null then
+    select categoria_id, estado
+      into v_lote_cat, v_lote_estado
+      from public.lotes_almacenamiento
+     where id = new.lote_id;
+
+    if v_lote_cat is null then
+      raise exception 'El lote de almacenamiento seleccionado no existe.';
+    end if;
+    if v_lote_cat <> new.categoria_id then
+      raise exception 'La categoría del movimiento no coincide con la del lote seleccionado.';
+    end if;
+    if tg_op = 'INSERT' and v_lote_estado <> 'abierto' then
+      raise exception 'Solo se pueden agregar movimientos a lotes en estado abierto.';
+    end if;
+  end if;
+
+  if v_tipo_nuevo = 'compostaje' then
+    v_disponible := public.m4_kg_recolectado_categoria(new.categoria_id)
+                  - public.m4_kg_vendido_categoria(new.categoria_id)
+                  - public.m4_kg_compostado_categoria(new.categoria_id);
+    if tg_op = 'UPDATE' and v_tipo_viejo = 'compostaje' and old.categoria_id = new.categoria_id then
+      v_disponible := v_disponible + old.kg;   -- el propio movimiento no cuenta
+    end if;
+    if new.kg > v_disponible then
+      raise exception 'Inventario insuficiente para compostaje: disponible % kg.', greatest(v_disponible, 0);
+    end if;
+  end if;
+
+  if tg_op = 'INSERT' then
+    new.registrado_por := auth.uid();
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_movimientos_aprovechamiento_reglas on public.movimientos_aprovechamiento;
+create trigger trg_movimientos_aprovechamiento_reglas
+  before insert or update or delete on public.movimientos_aprovechamiento
+  for each row execute function public.movimientos_aprovechamiento_reglas();
+
 -- ---------- Vista de inventario por categoría (RF-21 y contrato con M6) ----------
 create or replace view public.v_inventario_categoria
 with (security_invoker = true) as
@@ -147,12 +193,11 @@ select c.id as categoria_id,
        public.m4_kg_recolectado_categoria(c.id) as kg_recolectado,
        public.m4_kg_vendido_categoria(c.id)     as kg_vendido,
        coalesce(k.kg_compostados, 0)            as kg_compostado,
-       greatest(
-         public.m4_kg_recolectado_categoria(c.id)
+       -- Sin greatest(…, 0): si se anula una recolección ya vendida o compostada,
+       -- el faltante se ve como negativo en lugar de ocultarse.
+       public.m4_kg_recolectado_categoria(c.id)
          - public.m4_kg_vendido_categoria(c.id)
-         - coalesce(k.kg_compostados, 0),
-         0
-       ) as kg_disponible
+         - coalesce(k.kg_compostados, 0) as kg_disponible
 from public.categorias_residuo c
 left join compost k on k.categoria_id = c.id;
 

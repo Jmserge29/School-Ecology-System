@@ -11,7 +11,6 @@ import { openModal } from '../../shared/components/modal.js';
 import { confirmDialog } from '../../shared/components/confirm.js';
 import { toast, toastError } from '../../shared/components/toast.js';
 import { renderFields, readForm, validateFields, showErrors } from '../../shared/components/form.js';
-import { labelTipoDestino } from '../m2-catalogos/catalogos.api.js';
 import {
   listarMovimientos,
   listarLotes,
@@ -35,7 +34,8 @@ export async function openMovimientoForm({
   }
 
   const catActivas = categorias.filter((c) => c.activo || c.id === row?.categoria_id);
-  const destActivos = destinos.filter((d) => d.activo || d.id === row?.destino_id);
+  // El compostaje se registra creando un lote de compost en M5 (descuenta el inventario automáticamente)
+  const destActivos = destinos.filter((d) => d.tipo !== 'compostaje' && (d.activo || d.id === row?.destino_id));
 
   const buildLoteOptions = (catId) =>
     lotesAbiertos
@@ -64,7 +64,8 @@ export async function openMovimientoForm({
       label: 'Destino de aprovechamiento',
       type: 'select',
       required: true,
-      options: destActivos.map((d) => ({ value: d.id, label: `${d.nombre} (${labelTipoDestino(d.tipo)})` })),
+      options: destActivos.map((d) => ({ value: d.id, label: d.nombre })),
+      help: 'Para enviar orgánico a compostaje, crea un lote en Compostaje y huerto.',
     },
     {
       name: 'kg',
@@ -221,7 +222,7 @@ export async function mountMovimientos(container, { ctx, categorias, destinos, l
         },
         {
           label: 'Lote',
-          render: (r) => (r.lote ? `${padConsecutivo(r.lote.codigo)} · ${esc(r.lote.nombre)}` : '<span class="text-muted">Sin lote</span>'),
+          render: (r) => (r.lote ? `${padConsecutivo(r.lote.codigo)} · ${esc(r.lote.nombre)}` : (r.destino?.tipo === 'compostaje' ? '<span class="text-muted">Lote de compost (M5)</span>' : '<span class="text-muted">Sin lote</span>')),
         },
         { label: 'Peso', align: 'right', render: (r) => `<strong>${formatKg(r.kg)}</strong>` },
         { label: 'Origen', render: (r) => esc(r.origen || '—') },
@@ -232,10 +233,12 @@ export async function mountMovimientos(container, { ctx, categorias, destinos, l
         columns.push({
           label: '',
           className: 'col-actions',
-          render: (r) => `<div class="row" style="justify-content:flex-end;gap:4px">
+          render: (r) => (r.destino?.tipo === 'compostaje'
+            ? '<span class="text-muted text-sm" title="Se gestiona desde Compostaje y huerto">Desde M5</span>'
+            : `<div class="row" style="justify-content:flex-end;gap:4px">
             <button class="icon-btn icon-btn--sm icon-btn--plain" data-action="editar" data-id="${r.id}" title="Editar">${icon('edit', 15)}</button>
             ${isAdmin ? `<button class="icon-btn icon-btn--sm icon-btn--plain" data-action="eliminar" data-id="${r.id}" title="Eliminar">${icon('trash', 15)}</button>` : ''}
-          </div>`,
+          </div>`),
         });
       }
 

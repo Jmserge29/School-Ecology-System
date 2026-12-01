@@ -37,7 +37,8 @@ export async function mountInventario(container, { ctx, onNuevoMovimiento }) {
         {
           label: 'Disponible en bodega',
           align: 'right',
-          render: (r) => `<span class="cl-kg-disp">${formatKg(r.kg_disponible)}</span>`,
+          // Negativo = se anuló una recolección cuyo material ya se vendió o compostó
+          render: (r) => `<span class="cl-kg-disp">${formatKg(r.kg_disponible)}</span>${r.kg_disponible < 0 ? ` ${badge('Faltante', 'danger')}` : ''}`,
         },
       ];
 
