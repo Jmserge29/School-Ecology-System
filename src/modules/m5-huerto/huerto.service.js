@@ -130,6 +130,16 @@ export async function cambiarEstadoLoteCompost(id, estado) {
   return q(supabase.from('lotes_compost').update({ estado }).eq('id', id).select('id').single());
 }
 
+// Orgánico disponible en el inventario de M4 (cada lote de compost lo descuenta, RF-26)
+export async function listarOrganicoDisponible() {
+  const [cats, inv] = await Promise.all([
+    q(supabase.from('categorias_residuo').select('id, nombre, activo').eq('es_organico', true).order('nombre')),
+    q(supabase.from('v_inventario_categoria').select('categoria_id, kg_disponible')),
+  ]);
+  const disp = new Map(inv.map((i) => [i.categoria_id, Number(i.kg_disponible || 0)]));
+  return cats.map((c) => ({ ...c, kg_disponible: disp.get(c.id) ?? 0 }));
+}
+
 // ---------- Bitácora diaria ----------
 export async function listarBitacora({ loteId = '', page = 1, pageSize = 15 } = {}) {
   const from = (page - 1) * pageSize;

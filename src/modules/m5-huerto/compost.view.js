@@ -17,6 +17,7 @@ import {
   getRangosCompost,
   evaluarRangos,
   listarLotesCompost,
+  listarOrganicoDisponible,
   guardarLoteCompost,
   cambiarEstadoLoteCompost,
   listarBitacora,
@@ -29,7 +30,26 @@ import {
   listarCamas,
 } from './huerto.service.js';
 
-export function openLoteCompostForm({ row = null, onSaved }) {
+export async function openLoteCompostForm({ row = null, onSaved }) {
+  let organicos;
+  try {
+    organicos = (await listarOrganicoDisponible()).filter((c) => c.activo || c.id === row?.categoria_id);
+  } catch (err) {
+    toastError(err);
+    return;
+  }
+  if (!organicos.length) {
+    toastError(new Error('No hay categorías orgánicas activas. Márcala como orgánica en Catálogos.'));
+    return;
+  }
+  // Al editar, los kg del propio lote ya están descontados del inventario
+  const disponible = (catId) => {
+    const c = organicos.find((o) => o.id === catId);
+    const propio = row && row.categoria_id === catId ? Number(row.kg_organico_ingresado || 0) : 0;
+    return c ? c.kg_disponible + propio : 0;
+  };
+  // Un lote maduro o aplicado ya no cambia sus kg ni su categoría
+  const soloLectura = !!row && row.estado !== 'activo';
   const fields = [
     {
       name: 'nombre',
@@ -48,13 +68,27 @@ export function openLoteCompostForm({ row = null, onSaved }) {
       validate: (v) => (isFutureDate(v) ? 'La fecha no puede ser futura.' : null),
     },
     {
+      name: 'categoria_id',
+      label: 'Categoría orgánica (sale del inventario de M4)',
+      type: 'select',
+      required: !soloLectura,
+      disabled: soloLectura,
+      options: organicos.map((c) => ({ value: c.id, label: c.nombre })),
+    },
+    {
       name: 'kg_organico_ingresado',
       label: 'Residuo orgánico ingresado (kg)',
       type: 'number',
-      required: true,
+      required: !soloLectura,
+      disabled: soloLectura,
       min: 0.1,
       step: 0.1,
-      validate: (v) => (!isPositive(v) ? 'Debe ser mayor a 0.' : null),
+      validate: (v, all) => {
+        if (soloLectura) return null;
+        if (!isPositive(v)) return 'Debe ser mayor a 0.';
+        const max = disponible(all?.categoria_id);
+        return Number(v) > max ? `Supera el disponible en inventario (${formatKg(max)}).` : null;
+      },
     },
     {
       name: 'observaciones',
@@ -70,7 +104,8 @@ export function openLoteCompostForm({ row = null, onSaved }) {
     title: row ? `Editar lote ${padConsecutivo(row.codigo)}` : 'Nuevo lote de compost',
     subtitle: 'Registra el ingreso de residuo orgánico a compostaje (RF-26).',
     content: `<form class="modal__form" novalidate>
-      <div class="modal__body"><div class="form-grid">${renderFields(fields, row || { fecha_inicio: todayISO() })}</div></div>
+      <div class="modal__body"><div class="form-grid">${renderFields(fields, row || { fecha_inicio: todayISO(), categoria_id: organicos[0].id })}</div>
+        <p class="text-sm text-muted" data-disponible style="margin-top:8px"></p></div>
       <div class="modal__footer">
         <button type="button" class="btn btn--ghost" data-close>Cancelar</button>
         <button type="submit" class="btn btn--primary">${icon('check', 16)}Guardar</button>
@@ -79,9 +114,17 @@ export function openLoteCompostForm({ row = null, onSaved }) {
   });
 
   const form = m.content.querySelector('form');
+  const pintarDisponible = () => {
+    m.content.querySelector('[data-disponible]').textContent = soloLectura
+      ? 'El lote ya no está activo: sus kg y su categoría no se pueden cambiar.'
+      : `Disponible en inventario: ${formatKg(disponible(form.elements.categoria_id.value))}`;
+  };
+  form.elements.categoria_id.addEventListener('change', pintarDisponible);
+  pintarDisponible();
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const values = readForm(form, fields);
+    if (soloLectura) { delete values.categoria_id; delete values.kg_organico_ingresado; }
     const errors = validateFields(fields, values);
     if (!showErrors(form, errors)) return;
 
