@@ -29,6 +29,8 @@ School Ecology System/
 │   ├── 08_m8_reportes.sql       🚧 plantilla
 │   └── 99_seed.sql              Datos iniciales
 ├── docs/GUIA-EQUIPO.md      Convenciones para trabajar en equipo
+├── scripts/build-vercel.mjs  Build para Vercel (genera env.js desde variables)
+├── vercel.json              Configuración de despliegue en Vercel
 └── src/
     ├── app.js               Arranque: sesión → shell → router → módulo
     ├── config/env.js        URL y anon key de Supabase  ← CONFIGURAR
@@ -74,14 +76,14 @@ School Ecology System/
 ## 2. Configurar Supabase (una sola vez)
 
 1. Crea un proyecto en [supabase.com](https://supabase.com).
-2. **SQL Editor** → ejecuta, en este orden: `00_core.sql`, `01_m1_seguridad.sql`, `02_m2_catalogos.sql`,
-   `06_m6_comercializacion.sql`, `99_seed.sql`. (Los demás se ejecutan cuando su responsable los complete.)
+2. **SQL Editor** → ejecuta, en este orden: `00_core.sql` … `08_m8_reportes.sql` y luego `99_seed.sql`.
    El script 06 también crea el bucket privado **soportes** en Storage.
+   Los scripts de `database/pruebas/` son solo para un proyecto de pruebas: no los ejecutes en el del colegio.
 3. **Authentication → Providers → Email**
    - *Enable sign ups*: **activado** (el admin crea cuentas desde la app; quien se registre solo queda inactivo).
    - *Confirm email*: recomendado **desactivado** para que las cuentas creadas por el admin funcionen de inmediato.
 4. **Authentication → URL Configuration**
-   - *Site URL*: la URL donde publiques la app (ej. `https://ecoescuela.netlify.app`).
+   - *Site URL*: la URL donde publiques la app (ej. `https://ecoescuela.vercel.app`).
    - *Redirect URLs*: agrega `https://TU-DOMINIO/reset-password.html` y `http://localhost:5500/reset-password.html`.
 5. **Primer administrador:** Authentication → Users → *Add user* (marca *Auto Confirm*). Luego en SQL Editor:
    ```sql
@@ -114,13 +116,46 @@ Abre `http://localhost:5500` (landing) o `http://localhost:5500/login.html`.
 
 ---
 
-## 4. Desplegar
+## 4. Desplegar en Vercel
 
-Es un sitio estático: no hay build.
-- **Netlify / Vercel:** importa el repositorio, sin comando de build, carpeta de publicación = raíz.
-- **GitHub Pages:** Settings → Pages → rama `main`, carpeta `/ (root)`.
+El repositorio ya trae `vercel.json` y `scripts/build-vercel.mjs`. El build copia la app a `dist/`
+(sin `database/`, `docs/` ni `scripts/`) y genera `src/config/env.js` con las variables de entorno.
+El `env.js` del repositorio no se toca, así tu entorno local sigue con su propio proyecto.
 
-Después de desplegar, agrega la URL en Supabase (paso 2.4).
+1. Usa un **proyecto de Supabase aparte para el colegio** (no el de pruebas) y configúralo con la sección 2.
+2. En [vercel.com](https://vercel.com) → *Add New → Project* → importa el repositorio de GitHub.
+   Deja *Framework Preset* en **Other**; el comando de build y la carpeta de salida salen de `vercel.json`.
+3. Antes de desplegar, en *Environment Variables* agrega (para *Production* y *Preview*):
+
+   | Variable | Valor |
+   |---|---|
+   | `SUPABASE_URL` | *Project Settings → API → Project URL* |
+   | `SUPABASE_ANON_KEY` | *Project Settings → API → anon public* (o *publishable*) |
+   | `STORAGE_BUCKET_SOPORTES` | opcional, por defecto `soportes` |
+   | `APP_NAME` | opcional, por defecto `EcoEscuela` |
+
+   Si faltan las variables o pegas la `service_role`/secret key, el build falla a propósito.
+4. *Deploy*. Copia la URL (ej. `https://ecoescuela.vercel.app`) en Supabase → *Authentication → URL
+   Configuration*: *Site URL* = esa URL, y en *Redirect URLs* agrega `https://TU-URL/reset-password.html`
+   y `https://*-TU-CUENTA-VERCEL.vercel.app/**` (para las vistas previas de cada PR).
+5. Desde ahí, cada merge a `main` se despliega solo y cada PR tiene su propia URL de vista previa.
+   Si cambias una variable de entorno, vuelve a desplegar (*Deployments → Redeploy*) para que se aplique.
+
+**Probar el build en local** (PowerShell):
+
+```powershell
+$env:SUPABASE_URL="https://xxxx.supabase.co"; $env:SUPABASE_ANON_KEY="eyJ..."; node scripts/build-vercel.mjs; npx serve dist
+```
+
+**Tener en cuenta (plan gratuito):**
+- *Vercel Hobby* es para uso no comercial. Si el repositorio es privado, solo se despliegan solos los
+  commits del dueño del proyecto en Vercel: los cambios del equipo deben entrar por PR y merge.
+- *Supabase Free* pausa el proyecto tras 7 días sin uso (ej. vacaciones). Se reactiva desde el panel.
+- El correo gratuito de Supabase envía pocos mensajes por hora: configura SMTP propio si van a usar
+  "Olvidé mi contraseña".
+
+También funciona en Netlify o GitHub Pages sirviendo la raíz, pero entonces `src/config/env.js` debe
+tener los valores del proyecto del colegio.
 
 ---
 
